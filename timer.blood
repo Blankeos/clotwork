@@ -10,14 +10,15 @@ pub const MINUTE: u64 = 60000000000
 @derive(Copy, Eq, Show) pub enum Phase { Focus, Short, Long }
 
 /// Session lengths in minutes. Every `rounds`th focus session is followed by the long break.
+/// `minute` is shorter only in rehearsals.
 @derive(Copy, Eq, Show)
-pub struct Plan { focus: u64 = 25, short: u64 = 5, long: u64 = 15, rounds: u64 = 4 }
+pub struct Plan { focus: u64 = 25, short: u64 = 5, long: u64 = 15, rounds: u64 = 4, minute: u64 = 60000000000 }
 
 pub fn Plan.length(p: Plan, phase: Phase) -> u64 {
     match phase {
-        .Focus => p.focus * MINUTE
-        .Short => p.short * MINUTE
-        .Long => p.long * MINUTE
+        .Focus => p.focus * p.minute
+        .Short => p.short * p.minute
+        .Long => p.long * p.minute
     }
 }
 
