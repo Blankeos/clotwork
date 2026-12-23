@@ -1,5 +1,5 @@
 /// `clotwork --film DIR`: the README's recording, drawn frame by frame without a window or a clock.
-/// It writes numbered PNGs and the sound that goes with them. `--shots DIR` writes only the stills.
+/// It writes numbered PNGs and the sound that goes with them. `--shots DIR [W H]` writes only the stills.
 namespace clotwork
 
 priv const FPS: u64 = 60
@@ -50,14 +50,14 @@ priv fn padded(n: u64) -> str {
     s
 }
 
-pub fn film(dir: str, stills: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, std.sys.Fs } {
+pub fn film(dir: str, stills: bool, w: f32, h: f32) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, std.sys.Fs } {
     let .Some(liquid) = Liquid.open() else { return 3 }
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Clotwork", .Light, ui.SurfaceMode.Headless {})
+    let sh = ui.Window.open(w, h, "Clotwork", .Light, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let clot = Clot.new(Prefs {}, WIDTH, HEIGHT)
+    let clot = Clot.new(Prefs {}, w, h)
     clot.image = ui.ImageId.external(SLOT)
-    let scene = ui.Scene.open<Msg>(96, WIDTH, HEIGHT)
+    let scene = ui.Scene.open<Msg>(96, w, h)
     let total: u64 = 0
     for s in shots() { total += s.frames }
     let track: Vec<f32> = Vec.filled(total * 44100 / FPS, 0.0f32)

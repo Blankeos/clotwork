@@ -174,8 +174,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         if a == "--start" { options.start = true }
         if a == "--stats" { options.stats = true }
     }
-    if args.len() == 2 && (args[0] == "--film" || args[0] == "--shots") {
-        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { film(args[1], args[0] == "--shots") }
+    if args.len() >= 2 && (args[0] == "--film" || args[0] == "--shots") {
+        let w = if args.len() == 4 { std.num.parse_f64(args[2]) ?? WIDTH.to_f64() } else { WIDTH.to_f64() }
+        let h = if args.len() == 4 { std.num.parse_f64(args[3]) ?? HEIGHT.to_f64() } else { HEIGHT.to_f64() }
+        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { film(args[1], args[0] == "--shots", w.to_f32(), h.to_f32()) }
     }
     if args.len() == 2 && args[0] == "--icon" {
         return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { icon(args[1]) }
