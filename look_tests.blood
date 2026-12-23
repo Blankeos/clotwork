@@ -1,0 +1,73 @@
+/// Runs the real shader on the CPU, so the picture is tested without a GPU.
+namespace clotwork
+
+/// Only the rows through the middle of the time: the CPU is slow at this.
+priv const W: u64 = 220
+priv const H: u64 = 3
+
+priv fn linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) } }
+
+priv fn light(r: f64, g: f64, b: f64) -> f64 { 0.2126 * linear(r / 255.0) + 0.7152 * linear(g / 255.0) + 0.0722 * linear(b / 255.0) }
+
+priv fn contrast(a: f64, b: f64) -> f64 {
+    let hi = if a > b { a } else { b }
+    let lo = if a > b { b } else { a }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// The middle brightness of a small patch at `x` digit heights, so one highlight in it does not count.
+priv fn patch(rgba: Vec<u8>, room: Room, x: f32) -> f64 {
+    let px = ((room.ox + x * room.unit) * 0.5).to_u64()
+    let found: Vec<f64> = []
+    for j in 0..H {
+        for i in px - 1..px + 2 {
+            let at = (j * W + i) * 4
+            found.push(light(rgba[at].to_f64(), rgba[at + 1].to_f64(), rgba[at + 2].to_f64()))
+        }
+    }
+    found.sort()
+    found[4]
+}
+
+test "the time reads at AA contrast in the air, in the pool, at work and at rest" {
+    let sh = shader.load_source("blood", WGSL)?
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    for level in [s.room.low, s.room.high] {
+        for rest in [0.0f32, 1.0f32] {
+            s.level = level
+            s.clot = rest
+            let rgba: Vec<u8> = []
+            let frame = shader.frame_values(W, H, 0.0, 0.5, 0.0, 0.0, 1.0)
+            let look = s.look()
+            look.view.z = 3.0
+            sh.render_frame(look.values(), frame, mut rgba)?
+            // The left stroke of each zero, against what is beside and inside it.
+            for column in COLUMNS {
+                let stroke = patch(rgba, s.room, column - BOWL_AT)
+                assert contrast(stroke, patch(rgba, s.room, column)) >= 4.5
+            }
+            assert contrast(patch(rgba, s.room, -1.2 - BOWL_AT), patch(rgba, s.room, -1.62)) >= 4.5
+        }
+    }
+}
+
+/// Half the width of a zero, as in the shader.
+priv const BOWL_AT: f32 = 0.195
+
+priv fn shade_of(c: (u8, u8, u8)) -> f64 { light(c.0.to_f64(), c.1.to_f64(), c.2.to_f64()) }
+
+test "words and symbols reach AA on every surface they sit on" {
+    let bone = shade_of(BONE)
+    let dark = shade_of(OXBLOOD)
+    assert contrast(bone, dark) >= 7.0
+    assert contrast(shade_of(CREAM), dark) >= 7.0
+    assert contrast(bone, shade_of(CLOT)) >= 7.0
+    // The title on the darkest corner of either paper, and on the brightest the pool gets.
+    assert contrast(dark, shade_of((176, 192, 197))) >= 4.5
+    assert contrast(bone, shade_of((189, 12, 14))) >= 4.5
+}
+
+test "the shader becomes Metal" {
+    let msl = shader.load_source("blood", WGSL)?.msl()?
+    assert msl.contains("shader_fs")
+}
