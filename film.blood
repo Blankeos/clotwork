@@ -106,3 +106,32 @@ pub fn film(dir: str, stills: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHos
     }
     0
 }
+
+/// `clotwork --icon FILE`: the app icon, one drop over the pool, from the same shader.
+pub fn icon(file: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let side: f32 = 512.0
+    let sh = ui.Window.open(side, side, "Clotwork", .Light, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let l = Look.still()
+    // Close up, and far below the digits.
+    let unit = side / 0.7
+    l.view = four(unit, side * 0.5, side * 0.5 - unit * 4.0, 1.0)
+    l.pool = four(4.205, 0.0, 0.012, 0.0)
+    l.body = four(0.0, 0.0, 0.0, 2.0)
+    l.drips[0] = four(0.0, 3.99, 0.126, 0.042)
+    l.drips[1] = four(0.0, 3.745, 0.012, 1.0)
+    if !liquid.draw(mut sh, l, side, side, 2.0) { return 4 }
+    let scene = ui.Scene.open<Msg>(8, side, side)
+    let kind = scene.step_host(Picture { side, image: ui.ImageId.external(SLOT) }, mut sh)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    if sh.screenshot(file) { 0 } else { 5 }
+}
+
+@derive(Copy) priv struct Picture { side: f32, image: ui.ImageId }
+
+impl ui.App<Msg> for Picture {
+    fn draw(p: Picture, mut v: ui.View<Msg>) { v.image("picture", ui.Size { w: p.side, h: p.side }, p.image) }
+    fn on(mut p: Picture, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Quit { p.side = 0.0; cmds.quit() } }
+}

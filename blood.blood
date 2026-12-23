@@ -156,8 +156,8 @@ fn drip(p: vec2f, a: vec4f, b: vec4f) -> f32 {
   let pa = p - b.xy;
   let t = clamp(dot(pa, ba) / max(dot(ba, ba), 0.00001), 0.0, 1.0);
   let up = (1.0 - t) * (1.0 - t) * (1.0 - t);
-  let radius = a.w + (b.z - a.w) * up + (a.z - a.w) * t * t * t * t;
-  return min(length(pa - ba * t) - radius, length(p - a.xy) - a.z);
+  let radius = a.w + (b.z - a.w) * up ;
+  return smin(length(pa - ba * t) - radius, length(p - a.xy) - a.z, a.z * 0.9);
 }
 
 fn drips(p: vec2f) -> f32 {
@@ -281,7 +281,7 @@ fn shade(uv: vec2f, px: vec2f) -> vec4f {
 
   // Reflections: a tall studio window up and to the left, a low strip on the right, the paper itself.
   // The lights are close, so they slide a little across the picture.
-  let r = reflect(vec3f(0.0, 0.0, -1.0), n) + vec3f(p.x * 0.1, p.y * 0.05, 0.0);
+  let r = reflect(vec3f(0.0, 0.0, -1.0), n) + vec3f((uv.x - 0.5) * 0.3, (uv.y - 0.45) * 0.2, 0.0);
   let gloss = params.view.w;
   let soft = mix(0.3, 0.05, gloss);
   let pane = box_light(r.xy, vec2f(-0.42, -0.68), vec2f(0.2, 0.17), soft);
