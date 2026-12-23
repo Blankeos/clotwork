@@ -1,0 +1,154 @@
+/// The whole app as plain state: the timer, the liquid, what a click does and what should be heard.
+/// Nothing here touches the Mac, so a test or a recording drives it the same way the window does.
+namespace clotwork
+
+/// Clear paper above the pool at its fullest, for the title.
+pub const HEAD: f32 = 62.0
+/// Always covered by the pool, so the buttons always sit on blood.
+pub const FOOT: f32 = 122.0
+
+@derive(Copy, Eq, Show) pub enum Length { Focus, Short, Long }
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Toggle, Reset, Skip, Mute, Settings, Close, Longer(Length), Shorter(Length), OnTop, Quit }
+
+/// One sound to play.
+@derive(Copy, Eq, Show)
+pub struct Cue { sound: u64, gain: f32, pan: f32 = 0.0, rate: f32 = 1.0 }
+
+pub struct Clot {
+    timer: Timer
+    prefs: Prefs
+    sim: Sim
+    image: ui.ImageId = ui.ImageId.none()
+    w: f32
+    h: f32
+    now: u64 = 0
+    calm: bool = false
+    settings: bool = false
+    /// The pool has reached the title, so the title turns to bone.
+    covered: bool = false
+    /// Left for the loop to act on.
+    cues: Vec<Cue> = []
+    ended: Option<Phase> = .None
+    unsaved: bool = false
+}
+
+pub fn Clot.new(prefs: Prefs, w: f32, h: f32) -> Clot {
+    Clot { timer: Timer.new(prefs.plan), prefs, sim: Sim.new(Room.fit(w, h, HEAD, FOOT)), w, h }
+}
+
+priv fn cue(mut c: Clot, sound: u64, gain: f32, pan: f32 = 0.0, rate: f32 = 1.0) {
+    if c.prefs.sound { c.cues.push(Cue { sound, gain, pan, rate }) }
+}
+
+pub fn Clot.resize(mut c: Clot, w: f32, h: f32) {
+    c.w = w
+    c.h = h
+    c.sim.room = Room.fit(w, h, HEAD, FOOT)
+    c.sim.rest = 0.0
+}
+
+/// Moves everything on to `now`. True when the words or buttons have changed, not only the liquid.
+pub fn Clot.advance(mut c: Clot, now: u64, dt: f32) -> bool {
+    c.now = now
+    let before = (c.timer.seconds(now), c.timer.phase, c.covered)
+    c.ended = c.timer.poll(now)
+    if c.ended is .Some(phase) {
+        if phase is .Focus {
+            c.sim.burst()
+            cue(mut c, BURST, 0.7)
+            cue(mut c, REST, 0.8)
+        } else {
+            cue(mut c, READY, 0.8)
+        }
+    }
+    let t = c.timer
+    let seconds = t.seconds(now)
+    c.sim.step(Mood { phase: t.phase, running: t.running, progress: t.progress(now), seconds, calm: c.calm }, dt)
+    let noises = c.sim.noises.clone()
+    for n in noises {
+        match n {
+            .Drop { size, x } => {
+                let kind = c.sim.luck.to_u64() % DRIP_KINDS
+                cue(mut c, DRIPS_FROM + kind, 0.2 + size * 2.6, x * 0.45, 1.25 - size * 3.0)
+            }
+            .Beat { strength } => cue(mut c, BEAT, 0.35 + 0.6 * strength)
+            _ => ()
+        }
+    }
+    let room = c.sim.room
+    c.covered = c.sim.surface(0.0) * room.unit + room.oy < HEAD * 0.5
+    before != (seconds, t.phase, c.covered)
+}
+
+pub fn Clot.title(c: Clot) -> str {
+    match c.timer.phase {
+        .Focus => "Focus ${c.timer.done + 1} of ${c.timer.plan.rounds}"
+        .Short => "Short break"
+        .Long => "Long break"
+    }
+}
+
+/// What the big button does now.
+pub fn Clot.verb(c: Clot) -> str {
+    if c.timer.running { "Pause" } else if c.timer.is_fresh() { "Start" } else { "Resume" }
+}
+
+/// The time as a screen reader should hear it.
+pub fn Clot.spoken(c: Clot) -> str {
+    let s = c.timer.seconds(c.now)
+    "${s / 60} minutes ${s % 60} seconds left"
+}
+
+pub fn Prefs.length(p: Prefs, which: Length) -> u64 {
+    match which { .Focus => p.plan.focus, .Short => p.plan.short, .Long => p.plan.long }
+}
+
+/// One minute at a time up to 10, then five.
+pub fn nudge(minutes: u64, up: bool) -> u64 {
+    if up { std.num.min<u64>(if minutes < 10 { minutes + 1 } else { minutes + 5 - minutes % 5 }, LONGEST) }
+    else if minutes <= 10 { std.num.max<u64>(minutes, 2) - 1 }
+    else if minutes % 5 == 0 { minutes - 5 }
+    else { minutes - minutes % 5 }
+}
+
+priv fn change(mut c: Clot, which: Length, up: bool) {
+    let plan = c.prefs.plan
+    match which {
+        .Focus => plan.focus = nudge(plan.focus, up)
+        .Short => plan.short = nudge(plan.short, up)
+        .Long => plan.long = nudge(plan.long, up)
+    }
+    c.prefs.plan = plan
+    c.timer.set_plan(plan, c.now)
+    c.sim.rest = 0.0
+    c.unsaved = true
+}
+
+pub fn Clot.press(mut c: Clot, msg: Msg) {
+    match msg {
+        .Toggle => {
+            c.timer.toggle(c.now)
+            c.sim.thump()
+            cue(mut c, PRESS, 0.7)
+        }
+        .Reset => { c.timer.reset(); c.sim.thump(); cue(mut c, PRESS, 0.45) }
+        .Skip => {
+            c.timer.skip(c.now)
+            c.sim.thump()
+            cue(mut c, PRESS, 0.45)
+        }
+        .Mute => {
+            c.prefs.sound = !c.prefs.sound
+            c.unsaved = true
+            cue(mut c, PRESS, 0.6)
+        }
+        .Settings => c.settings = !c.settings
+        .Close => c.settings = false
+        .Longer(which) => change(mut c, which, true)
+        .Shorter(which) => change(mut c, which, false)
+        .OnTop => { c.prefs.on_top = !c.prefs.on_top; c.unsaved = true }
+        .Quit => ()
+    }
+}
