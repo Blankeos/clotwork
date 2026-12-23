@@ -1,3 +1,158 @@
+/// Opens the window and keeps it fed: events in, time forward, one picture out, then sleep.
 namespace clotwork
 
-pub fn main() -> u8 { 0 }
+pub const WIDTH: f32 = 440.0
+pub const HEIGHT: f32 = 560.0
+pub const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+
+/// The shader, ready to draw.
+pub struct Liquid { shader: shader.Shader }
+
+pub fn Liquid.open() -> Option<Liquid> needs { Gpu } {
+    let sh = shader.load_source("blood", WGSL) catch { _ => return .None }
+    let msl = sh.msl() catch { _ => return .None }
+    if Gpu.open(std.bytes.of_str(msl).view_of()) == 0 { return .None }
+    .Some(Liquid { shader: move sh })
+}
+
+/// Draws `look` at `scale` pixels a point and shows it in `sh`.
+pub fn Liquid.draw(l: Liquid, mut sh: ui.Window, look: Look, w: f32, h: f32, scale: f32) -> bool needs { Gpu, ui.WindowHost, ui.MacUnsafeHost } {
+    let pw = (w * scale).to_u64()
+    let ph = (h * scale).to_u64()
+    let frame = shader.pack_frame(shader.frame_values(pw, ph, 0.0, scale, 0.0, 0.0, 1.0))
+    let params = shader.pack_params(l.shader.schema, look.values().view_of())
+    let texture = Gpu.draw(frame.view_of(), params.view_of(), pw, ph)
+    texture != 0 && sh.bind_external(SLOT, .MetalTexture, texture, false)
+}
+
+priv fn say(phase: Phase, plan: Plan, next: Phase) -> (str, str) {
+    match phase {
+        .Focus => ("Focus is over", "Take ${if next is .Long { plan.long } else { plan.short }} minutes.")
+        _ => ("The break is over", "Ready when you are.")
+    }
+}
+
+priv fn load_sounds() needs { Desk } {
+    let all = sounds()
+    for i in 0..all.len() { Desk.sound_load(i, wav(all[i].view_of()).view_of()) }
+}
+
+priv fn run(rehearsal: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Clotwork", .Light, ui.SurfaceMode.Standard { min_w_pt: 330.0, min_h_pt: 430.0 })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    Desk.window_setup()
+    load_sounds()
+
+    let prefs = Prefs.load()
+    if rehearsal { prefs.plan.minute = SECOND }
+    let clot = Clot.new(prefs, WIDTH, HEIGHT)
+    clot.image = ui.ImageId.external(SLOT)
+    let scene = ui.Scene.open<Msg>(96, WIDTH, HEIGHT)
+    let _ = sh.set_window_level(if prefs.on_top { .Floating } else { .Normal })
+
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, none)
+    let text = ui.OutlineText {}
+    let origin: Vec<f32> = [0.0, 0.0]
+    let last_x: f32 = 0.0
+    let last_y: f32 = 0.0
+    let placed = false
+    let last = Gpu.now()
+    let next = last
+    let asked = false
+
+    loop {
+        // Sleep until the next picture is due, or something happens.
+        let now = Gpu.now()
+        let wait: u64 = if next > now { (next - now + 500000) / 1000000 } else { 0 }
+        let n = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            sh.poll_window(wait, mut into, mut scene, text)
+        }
+        now = Gpu.now()
+        clot.now = now
+        let touched = n > 0
+        for i in 0..n {
+            let e = events.get(i)
+            if !sh.route_event(e, mut scene, mut clot) { return 0 }
+            let room = clot.sim.room
+            let x = (e.a.to_f32() / 16.0 - room.ox) / room.unit
+            let y = (e.b.to_f32() / 16.0 - room.oy) / room.unit
+            if clot.calm || clot.settings { continue }
+            if e.kind == ui.engine.EV_MOVE { clot.sim.drag(x, y) }
+            if e.kind == ui.engine.EV_DOWN && scene.hovered().is_none() { clot.sim.grab(x, y) }
+            if e.kind == ui.engine.EV_UP { clot.sim.release() }
+        }
+        if scene.quit { return 0 }
+        if clot.unsaved {
+            clot.unsaved = false
+            clot.prefs.save()
+            let _ = sh.set_window_level(if clot.prefs.on_top { .Floating } else { .Normal })
+        }
+
+        let visible = {
+            let into: [f32] = origin.slice_mut(0, 2)
+            Desk.window(mut into) != 0
+        }
+        let size = scene.vp()
+        if size.w != clot.w || size.h != clot.h { clot.resize(size.w, size.h) }
+        let unit = clot.sim.room.unit
+        if placed && !clot.calm && (origin[0] != last_x || origin[1] != last_y) {
+            clot.sim.shake((origin[0] - last_x) / unit, (origin[1] - last_y) / unit)
+        }
+        last_x = origin[0]
+        last_y = origin[1]
+        placed = true
+
+        clot.calm = Desk.reduce_motion() != 0
+        scene.prefer(if clot.calm { .Reduced } else { .Full })
+        let dt = ((now - last).to_f32() / 1000000000.0).min(0.05)
+        last = now
+        let changed = clot.advance(now, dt)
+        let running = clot.timer.running
+        Desk.stay_awake(if running { 1 } else { 0 })
+        if running && !asked { asked = true; Desk.ask_to_notify() }
+        for c in clot.cues { Desk.sound_play(c.sound, c.gain, c.pan, c.rate) }
+        clot.cues.clear()
+        if clot.ended is .Some(phase) {
+            let (title, body) = say(phase, clot.prefs.plan, clot.timer.phase)
+            Desk.notify(std.bytes.of_str(title).view_of(), std.bytes.of_str(body).view_of())
+            let _ = sh.a11y_announce("${title}. ${body}", true)
+        }
+
+        let left = clot.timer.left(now)
+        let second = left % SECOND + 1000000
+        if !visible {
+            // Nobody is looking: only the deadline matters, and noticing when that changes.
+            next = now + if running { std.num.min<u64>(left + 1000000, 500000000) } else { SECOND }
+            continue
+        }
+        let moving = !clot.calm && (running || !clot.sim.is_settled())
+        if moving || changed || touched || clot.sim.clock < 0.2 {
+            let px = sh.pixel_size()
+            let scale = if px.w > 0 { px.w.to_f32() / clot.w } else { 2.0 }
+            let _ = liquid.draw(mut sh, clot.sim.look(), clot.w, clot.h, scale)
+            if changed || touched { scene.invalidate() }
+            let kind = scene.step_host(clot, mut sh)
+            let _ = sh.present(mut scene, if kind is .Idle { .Paint } else { kind }, false)
+        }
+        // Falling and splashing get sixty frames a second. Seeping gets thirty.
+        next = if moving { now + if clot.sim.is_quick() { 16400000 } else { 33000000 } }
+            else if running { now + second }
+            else { now + 250000000 }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let rehearsal = false
+    for a in args { if a == "--rehearse" { rehearsal = true } }
+    if args.len() == 2 && (args[0] == "--film" || args[0] == "--shots") {
+        return provide { ui.WindowHost, ui.MacUnsafeHost, Gpu } { film(args[1], args[0] == "--shots") }
+    }
+    let code = provide { ui.WindowHost, ui.MacUnsafeHost, Gpu, Desk } { run(rehearsal) }
+    if code != 0 { std.sys.Stdio.eprintln("clotwork: this Mac could not open a Metal window (${code})") }
+    code
+}

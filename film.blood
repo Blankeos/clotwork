@@ -1,0 +1,108 @@
+/// `clotwork --film DIR`: the README's recording, drawn frame by frame without a window or a clock.
+/// It writes numbered PNGs and the sound that goes with them. `--shots DIR` writes only the stills.
+namespace clotwork
+
+priv const FPS: u64 = 60
+
+/// One shot: where the timer stands when it opens, and how long it lasts.
+@derive(Copy)
+priv struct Shot { phase: Phase, running: bool, left: u64, frames: u64, still: u64 = 9999 }
+
+priv fn shots() -> [Shot; 5] {
+    [
+        // Ready, then started. The first drips.
+        Shot { phase: .Focus, running: false, left: 1500, frames: 540, still: 400 }
+        // Half way, with a pull on the pool.
+        Shot { phase: .Focus, running: true, left: 767, frames: 420, still: 215 }
+        // The last seconds, the flood, and the start of the break.
+        Shot { phase: .Focus, running: true, left: 9, frames: 960, still: 640 }
+        // A break: the blood goes back up.
+        Shot { phase: .Short, running: true, left: 142, frames: 420, still: 330 }
+        Shot { phase: .Focus, running: false, left: 1500, frames: 60, still: 30 }
+    ]
+}
+
+/// What a hand does during shot `shot`, at frame `f`.
+priv fn act(mut c: Clot, shot: u64, f: u64) {
+    if shot == 0 && f == 70 { c.press(.Toggle) }
+    if shot == 1 {
+        let t = (f.to_f32() - 90.0) / 130.0
+        if f == 90 { c.sim.grab(0.95, 0.35) }
+        if f > 90 && f < 220 { c.sim.drag(0.95 + 0.25 * (t * 3.0).sin(), 0.35 - 1.1 * t) }
+        if f == 220 { c.sim.release() }
+    }
+    if shot == 3 && f == 200 { c.sim.shake(0.5, 0.0) }
+    if shot == 4 && f == 5 { c.press(.Settings) }
+}
+
+priv fn mix_in(mut out: Vec<f32>, sound: Vec<f32>, at: u64, gain: f32, rate: f32) {
+    let n = (sound.len().to_f32() / rate).to_u64()
+    for i in 0..n {
+        if at + i >= out.len() { return }
+        let j = (i.to_f32() * rate).to_u64()
+        if j < sound.len() { out[at + i] += sound[j] * gain }
+    }
+}
+
+priv fn padded(n: u64) -> str {
+    let s = "${n}"
+    while s.len() < 5 { s = "0${s}" }
+    s
+}
+
+pub fn film(dir: str, stills: bool) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Gpu, std.sys.Fs } {
+    let .Some(liquid) = Liquid.open() else { return 3 }
+    let sh = ui.Window.open(WIDTH, HEIGHT, "Clotwork", .Light, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let clot = Clot.new(Prefs {}, WIDTH, HEIGHT)
+    clot.image = ui.ImageId.external(SLOT)
+    let scene = ui.Scene.open<Msg>(96, WIDTH, HEIGHT)
+    let total: u64 = 0
+    for s in shots() { total += s.frames }
+    let track: Vec<f32> = Vec.filled(total * 44100 / FPS, 0.0f32)
+    let noises = sounds()
+
+    let now: u64 = 1000 * SECOND
+    let step = SECOND / FPS
+    let count: u64 = 0
+    let shot: u64 = 0
+    for s in shots() {
+        clot.timer.phase = s.phase
+        clot.timer.running = s.running
+        clot.timer.rest = s.left * SECOND
+        clot.timer.deadline = now + s.left * SECOND
+        clot.timer.done = if shot == 0 || shot == 4 { 0 } else { 1 }
+        clot.settings = false
+        clot.sim = Sim.new(clot.sim.room)
+        let whole = clot.timer.progress(now)
+        let full = if s.phase is .Focus { whole } else { 1.0 - whole }
+        clot.sim.level = mix(clot.sim.room.low, clot.sim.room.high, full)
+        clot.sim.rise = 0.0
+        clot.sim.flood = 0.0
+        clot.sim.clot = if s.phase is .Focus { 0.0 } else { 1.0 }
+        for f in 0..s.frames {
+            now += step
+            act(mut clot, shot, f)
+            let _ = clot.advance(now, 1.0 / FPS.to_f32())
+            for c in clot.cues { mix_in(mut track, noises[c.sound], count * 44100 / FPS, c.gain, c.rate) }
+            clot.cues.clear()
+            if !stills || (f <= s.still && f + 25 > s.still) {
+                if !liquid.draw(mut sh, clot.sim.look(), clot.w, clot.h, 2.0) { return 4 }
+                scene.invalidate()
+                scene.input(mut clot, ui.Input.Tick { now_ns: now })
+                let kind = scene.step_host(clot, mut sh)
+                let _ = sh.present_offscreen(mut scene, if kind is .Idle { .Paint } else { kind }, false)
+                let name = if stills { "${dir}/shot-${shot}.png" } else { "${dir}/${padded(count)}.png" }
+                if !sh.screenshot(name) { return 5 }
+            }
+            count += 1
+        }
+        shot += 1
+    }
+    if !stills {
+        for x in mut track { x = x / (1.0 + x.abs() * 0.4) }
+        std.sys.Fs.write_atomic("${dir}/sound.wav", wav(track.view_of()).view_of()) catch { _ => return 6 }
+    }
+    0
+}
