@@ -1,0 +1,96 @@
+namespace clotwork
+
+priv const FRAME: f32 = 0.016666668
+
+priv fn bleeding(progress: f32) -> Mood { Mood { running: true, progress, seconds: 900 } }
+
+/// Runs `seconds` of `mood` at 60 frames a second and returns how many drops landed.
+priv fn play(mut s: Sim, mood: Mood, seconds: u64) -> u64 {
+    let drops: u64 = 0
+    for _ in 0..seconds * 60 {
+        s.step(mood, FRAME)
+        for n in s.noises { if n is .Drop { .. } { drops += 1 } }
+    }
+    drops
+}
+
+priv fn close(a: f32, b: f32, by: f32) -> bool { (a - b).abs() < by }
+
+test "the level follows the session, and a break runs it backwards" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    let _ = play(mut s, bleeding(0.5), 6)
+    assert close(s.level, (s.room.low + s.room.high) * 0.5, 0.05)
+    let _ = play(mut s, bleeding(1.0), 6)
+    assert close(s.level, s.room.high, 0.05)
+    let _ = play(mut s, Mood { phase: .Short, running: true, progress: 1.0, seconds: 1 }, 6)
+    assert close(s.level, s.room.low, 0.05)
+}
+
+test "it drips while running and stops when paused" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    assert play(mut s, bleeding(0.0), 30) > 6
+    let paused = Mood { seconds: 900 }
+    let _ = play(mut s, paused, 8)
+    assert play(mut s, paused, 5) == 0
+    assert s.is_settled()
+    assert !s.is_quick()
+}
+
+test "Reduce Motion keeps the level and drops everything else" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    s.burst()
+    let mood = Mood { running: true, progress: 0.5, seconds: 5, calm: true }
+    assert play(mut s, mood, 10) == 0
+    assert s.level == mix(s.room.low, s.room.high, 0.5)
+    assert !s.is_quick()
+    assert s.beat == 0.0
+}
+
+test "the end floods the window, then settles" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    let _ = play(mut s, bleeding(1.0), 4)
+    s.burst()
+    let _ = play(mut s, Mood { phase: .Short, running: true, seconds: 300 }, 2)
+    assert s.surface(0.0) < s.room.top
+    let _ = play(mut s, Mood { phase: .Short, running: true, seconds: 300 }, 8)
+    assert close(s.level, s.room.high, 0.1)
+}
+
+test "the heart never flashes faster than three times a second" {
+    for left in 0..20u64 { assert beat_gap(left) > 0.34 }
+    assert beat_gap(1) < beat_gap(10)
+}
+
+test "a pull that is let go falls and lands" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    let still = Mood { seconds: 1500 }
+    let _ = play(mut s, still, 1)
+    s.grab(0.0, s.surface(0.0))
+    for i in 0..30 {
+        s.drag(0.0, s.room.low - 0.02 * i.to_f32())
+        s.step(still, FRAME)
+    }
+    s.release()
+    assert play(mut s, still, 3) == 1
+}
+
+test "hours of slow frames keep every number finite" {
+    let s = Sim.new(Room.fit(440.0, 560.0, HEAD, FOOT))
+    for i in 0..60000u64 {
+        if i % 97 == 0 { s.shake(1.5, 0.8) }
+        s.step(bleeding((i % 1000).to_f32() / 1000.0), 0.05)
+    }
+    assert std.f32.is_finite(s.level) && std.f32.is_finite(s.tilt)
+    assert s.level < s.room.bottom && s.level > s.room.top - 1.0
+}
+
+test "minutes step by one, then by five, and stay in range" {
+    assert nudge(5, true) == 6
+    assert nudge(10, true) == 15
+    assert nudge(25, false) == 20
+    assert nudge(10, false) == 9
+    assert nudge(1, false) == 1
+    assert nudge(90, true) == 90
+    assert nudge(17, true) == 20
+    assert nudge(17, false) == 15
+}
