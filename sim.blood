@@ -391,6 +391,7 @@ pub fn Sim.step(mut s: Sim, mood: Mood, dt: f32) {
         s.tilt = 0.0
         s.beat = 0.0
         s.flood = 0.0
+        s.rise = 0.0
         s.held = false
         for i in 0..DRIPS { s.drips[i] = Drip {} }
         for i in 0..BEADS { s.beads[i] = Bead {} }
