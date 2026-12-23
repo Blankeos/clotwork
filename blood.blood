@@ -1,0 +1,314 @@
+/// The liquid, as one WGSL fragment shader. Blood's `shader` package parses it, checks it, runs it on
+/// the CPU for the tests and turns it into Metal for the window.
+namespace clotwork
+
+pub const WGSL: str = "// Everything wet is one signed distance field. Distance is turned into height, height into a normal
+// and the normal is lit like a wet surface under a studio window.
+//
+// Units: one is the height of a digit. The origin is the middle of the time, y points down.
+struct Params {
+  view: vec4f,     // points per unit, x and y of the origin in points, gloss
+  digit0: vec4f,   // from, to, blend, sag
+  digit1: vec4f,
+  digit2: vec4f,
+  digit3: vec4f,
+  pool: vec4f,     // level, tilt, swell, wave height
+  body: vec4f,     // pulse, colon, clot, wave clock
+  drip0a: vec4f, drip0b: vec4f,   // a: x, y, radius, neck. b: x, y, radius of the other end, on
+  drip1a: vec4f, drip1b: vec4f,
+  drip2a: vec4f, drip2b: vec4f,
+  drip3a: vec4f, drip3b: vec4f,
+  drip4a: vec4f, drip4b: vec4f,
+  drip5a: vec4f, drip5b: vec4f,
+  drip6a: vec4f, drip6b: vec4f,
+  bead0: vec4f,    // two beads: x, y, x, y
+  bead1: vec4f,
+  bead2: vec4f,
+  bead3: vec4f,
+  size0: vec4f,    // radii of beads 0..7
+  size1: vec4f,
+  ring0: vec4f,    // ripple: x, age, height, unused
+  ring1: vec4f,
+  ring2: vec4f,
+  ring3: vec4f,
+  ring4: vec4f,
+  ring5: vec4f,
+}
+
+const FAR: f32 = 9.0;
+const TUBE: f32 = 0.112;     // half the thickness of a stroke
+const BOWL: f32 = 0.195;     // the circle every digit is built from
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / k;
+  return min(a, b) - h * h * k * 0.25;
+}
+
+fn seg(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let pa = p - a;
+  let ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+
+// An arc of the bowl circle. `dir` points at its middle; `half` is (cos, sin) of half its sweep.
+fn arc(q: vec2f, dir: vec2f, half: vec2f) -> f32 {
+  let x = abs(q.x * dir.y - q.y * dir.x);
+  let y = dot(q, dir);
+  if (half.x * x > half.y * y) {
+    return length(vec2f(x - half.y * BOWL, y - half.x * BOWL));
+  }
+  return abs(length(q) - BOWL);
+}
+
+fn stem(p: vec2f, r: f32, half: f32) -> f32 {
+  return length(vec2f(p.x, max(abs(p.y) - half, 0.0))) - r;
+}
+
+fn six(p: vec2f) -> f32 {
+  let low = p - vec2f(0.0, BOWL);
+  let high = p + vec2f(0.0, BOWL);
+  let bowl = abs(length(low) - BOWL);
+  let side = seg(p, vec2f(-BOWL, -BOWL), vec2f(-BOWL, BOWL));
+  let hook = arc(high, vec2f(-0.5, -0.866), vec2f(0.0, 1.0));
+  return min(smin(bowl, side, 0.04), hook);
+}
+
+// Distance to the middle line of a digit.
+fn digit(p: vec2f, n: i32) -> f32 {
+  let high = p + vec2f(0.0, BOWL);
+  let low = p - vec2f(0.0, BOWL);
+  if (n == 0) {
+    return abs(stem(p, BOWL, BOWL));
+  }
+  if (n == 1) {
+    return smin(seg(p, vec2f(0.05, -0.385), vec2f(0.05, 0.39)), seg(p, vec2f(0.05, -0.385), vec2f(-0.12, -0.25)), 0.03);
+  }
+  if (n == 2) {
+    let top = arc(high, vec2f(0.259, -0.966), vec2f(-0.259, 0.966));
+    let slope = seg(p, vec2f(0.138, -0.057), vec2f(-0.185, 0.39));
+    return smin(min(top, slope), seg(p, vec2f(-0.185, 0.39), vec2f(0.195, 0.39)), 0.05);
+  }
+  if (n == 3) {
+    let top = arc(high, vec2f(0.5, -0.866), vec2f(-0.5, 0.866));
+    let bottom = arc(low, vec2f(0.5, 0.866), vec2f(-0.5, 0.866));
+    return smin(top, bottom, 0.05);
+  }
+  if (n == 4) {
+    let bar = seg(p, vec2f(-0.2, 0.17), vec2f(0.215, 0.17));
+    return min(min(seg(p, vec2f(0.03, -0.385), vec2f(-0.2, 0.17)), bar), seg(p, vec2f(0.1, -0.02), vec2f(0.1, 0.39)));
+  }
+  if (n == 5) {
+    let bowl = arc(low, vec2f(0.5, 0.0), vec2f(-0.766, 0.643) * 1.0);
+    let top = seg(p, vec2f(-0.15, -0.385), vec2f(0.17, -0.385));
+    return min(min(bowl, top), seg(p, vec2f(-0.15, -0.385), vec2f(-0.15, 0.07)));
+  }
+  if (n == 6) {
+    return six(p);
+  }
+  if (n == 7) {
+    return smin(seg(p, vec2f(-0.19, -0.385), vec2f(0.19, -0.385)), seg(p, vec2f(0.19, -0.385), vec2f(-0.05, 0.39)), 0.03);
+  }
+  if (n == 8) {
+    return min(abs(length(high) - BOWL), abs(length(low) - BOWL));
+  }
+  return six(-p);
+}
+
+fn glyph(p: vec2f, g: vec4f) -> f32 {
+  let to = digit(p, i32(g.y));
+  if (g.z >= 1.0) {
+    return to - TUBE;
+  }
+  // Between two seconds one digit melts into the next: a swollen meeting of the two shapes.
+  let from = digit(p, i32(g.x));
+  let blend = g.z * g.z * (3.0 - 2.0 * g.z);
+  return mix(from, to, blend) - TUBE - 0.02 * sin(blend * PI);
+}
+
+// The outline a digit fits in. Near enough for the shadow a neighbour throws, and both sides of the
+// seam between two digits agree on it.
+fn plate(p: vec2f) -> f32 {
+  return stem(p, BOWL + TUBE, BOWL);
+}
+
+fn cell(p: vec2f, g: vec4f, seam: f32) -> f32 {
+  let d = glyph(p, g);
+  return mix(min(d, max(plate(p), 0.0)), d, smoothstep(0.0, 0.04, seam));
+}
+
+fn time_field(p: vec2f) -> f32 {
+  let left = min(plate(p + vec2f(1.2, 0.0)), plate(p + vec2f(0.5, 0.0)));
+  let right = min(plate(p - vec2f(1.2, 0.0)), plate(p - vec2f(0.5, 0.0)));
+  let near = min(left, right);
+  if (near > 0.3) {
+    return near;
+  }
+  let colon = min(length(p - vec2f(0.0, -0.16)), length(p - vec2f(0.0, 0.2))) - 0.088 - params.body.y;
+  if (p.x < -0.85) {
+    return min(cell(p + vec2f(1.2, 0.0), params.digit0, -0.85 - p.x), plate(p + vec2f(0.5, 0.0)));
+  }
+  if (p.x < 0.0) {
+    return min(min(cell(p + vec2f(0.5, 0.0), params.digit1, p.x + 0.85), colon), plate(p + vec2f(1.2, 0.0)));
+  }
+  if (p.x < 0.85) {
+    return min(min(cell(p - vec2f(0.5, 0.0), params.digit2, 0.85 - p.x), colon), plate(p - vec2f(1.2, 0.0)));
+  }
+  return min(cell(p - vec2f(1.2, 0.0), params.digit3, p.x - 0.85), plate(p - vec2f(0.5, 0.0)));
+}
+
+// Two blobs and the liquid stretched between them: a hanging drip, a tear in the air, or a pull.
+fn drip(p: vec2f, a: vec4f, b: vec4f) -> f32 {
+  if (b.w < 0.5) {
+    return FAR;
+  }
+  let ba = a.xy - b.xy;
+  let pa = p - b.xy;
+  let t = clamp(dot(pa, ba) / max(dot(ba, ba), 0.00001), 0.0, 1.0);
+  let up = (1.0 - t) * (1.0 - t) * (1.0 - t);
+  let radius = a.w + (b.z - a.w) * up + (a.z - a.w) * t * t * t * t;
+  return min(length(pa - ba * t) - radius, length(p - a.xy) - a.z);
+}
+
+fn drips(p: vec2f) -> f32 {
+  var d = drip(p, params.drip0a, params.drip0b);
+  d = smin(d, drip(p, params.drip1a, params.drip1b), 0.08);
+  d = smin(d, drip(p, params.drip2a, params.drip2b), 0.08);
+  d = smin(d, drip(p, params.drip3a, params.drip3b), 0.08);
+  d = smin(d, drip(p, params.drip4a, params.drip4b), 0.08);
+  d = smin(d, drip(p, params.drip5a, params.drip5b), 0.08);
+  d = smin(d, drip(p, params.drip6a, params.drip6b), 0.08);
+  return d;
+}
+
+fn bead(p: vec2f, at: vec2f, r: f32) -> f32 {
+  if (r <= 0.0) {
+    return FAR;
+  }
+  return length(p - at) - r;
+}
+
+fn beads(p: vec2f) -> f32 {
+  var d = min(bead(p, params.bead0.xy, params.size0.x), bead(p, params.bead0.zw, params.size0.y));
+  d = min(d, min(bead(p, params.bead1.xy, params.size0.z), bead(p, params.bead1.zw, params.size0.w)));
+  d = min(d, min(bead(p, params.bead2.xy, params.size1.x), bead(p, params.bead2.zw, params.size1.y)));
+  d = min(d, min(bead(p, params.bead3.xy, params.size1.z), bead(p, params.bead3.zw, params.size1.w)));
+  return d;
+}
+
+// A ring running out both ways from where something hit, seen from the side.
+fn ripple(x: f32, r: vec4f) -> f32 {
+  if (r.z == 0.0) {
+    return 0.0;
+  }
+  let away = abs(x - r.x);
+  let front = r.y * 1.1;
+  let near = exp(-(away - front) * (away - front) * 14.0);
+  let crown = exp(-away * away * 40.0) * exp(-r.y * 5.0);
+  return r.z * (near * cos((away - front) * 16.0) * exp(-r.y * 1.5) - crown * cos(r.y * 13.0) * 1.6);
+}
+
+fn surface(x: f32) -> f32 {
+  let t = params.body.w;
+  let swell = sin(x * 1.7 + t * 0.8) * 0.6 + sin(x * 3.1 - t * 1.13 + 1.3) * 0.3 + sin(x * 5.3 + t * 1.7) * 0.12;
+  var y = params.pool.x + params.pool.y * x - params.pool.z * swell;
+  y -= ripple(x, params.ring0) + ripple(x, params.ring1) + ripple(x, params.ring2);
+  y -= ripple(x, params.ring3) + ripple(x, params.ring4) + ripple(x, params.ring5);
+  return y;
+}
+
+// x: distance to the liquid. y: distance to the pool alone.
+fn wet(p: vec2f) -> vec2f {
+  let pool = (surface(p.x) - p.y) * 0.93;
+  let time = time_field(p) - params.body.x;
+  let air = smin(smin(drips(p), pool, 0.14), beads(p), 0.05);
+  // Above the surface the time is liquid. Below it the time is what the liquid leaves dry.
+  let under = max(air, 0.012 - time);
+  let over = smin(air, time, 0.075);
+  return vec2f(mix(under, over, smoothstep(-0.012, 0.012, pool)), pool);
+}
+
+fn height(d: f32) -> f32 {
+  let t = clamp(-d / 0.115, 0.0, 1.0);
+  return 0.115 * sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
+}
+
+fn box_light(r: vec2f, at: vec2f, size: vec2f, soft: f32) -> f32 {
+  let q = abs(r - at) - size;
+  return smoothstep(soft, -soft, max(q.x, q.y));
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let unit = params.view.x;
+  let p = (px / frame.dpr - params.view.yz) / unit;
+  let clot = params.body.z;
+  let edge = 0.75 / (unit * frame.dpr);
+  let e = 0.006;
+
+  let here = wet(p);
+  let d = here.x;
+
+  // Paper: warm bone for focus, cool and dim for a break.
+  let fall = length(uv - vec2f(0.38, 0.3));
+  let warm = mix(vec3f(0.955, 0.925, 0.875), vec3f(0.845, 0.79, 0.725), smoothstep(0.1, 1.0, fall));
+  let cool = mix(vec3f(0.86, 0.9, 0.905), vec3f(0.69, 0.755, 0.775), smoothstep(0.1, 1.0, fall));
+  var paper = mix(warm, cool, clot);
+  // The liquid stands off the paper, so it throws a soft shadow and a little red light.
+  let cast = wet(p - vec2f(0.035, 0.06)).x;
+  let shadow = exp(-max(cast, 0.0) * 13.0);
+  let glow = exp(-max(d, 0.0) * 22.0);
+  paper *= 1.0 - 0.33 * shadow;
+  paper = mix(paper, paper * vec3f(1.0, 0.72, 0.68), 0.45 * glow * (1.0 - clot * 0.5));
+
+  if (d > edge) {
+    return vec4f(paper + grain(px, 0.012), 1.0);
+  }
+
+  let h = height(d);
+  let hx = height(wet(p + vec2f(e, 0.0)).x) - h;
+  let hy = height(wet(p + vec2f(0.0, e)).x) - h;
+  // Slow folds in the body of the pool, so it never lies there like flat paint.
+  let deep = smoothstep(-0.03, -0.4, here.y);
+  let flow = vec2f(params.body.w * 0.05, params.body.w * 0.033);
+  let q = p * vec2f(0.9, 1.5) + flow;
+  let f0 = gnoise(q + gnoise(q * 1.3 - flow) * 0.9);
+  let fx = gnoise(q + vec2f(0.04, 0.0) + gnoise(q * 1.3 + vec2f(0.052, 0.0) - flow) * 0.9) - f0;
+  let fy = gnoise(q + vec2f(0.0, 0.04) + gnoise(q * 1.3 + vec2f(0.0, 0.052) - flow) * 0.9) - f0;
+  let fold = vec2f(fx, fy) * 4.6 * deep * (1.0 - 0.45 * clot);
+  let n = normalize(vec3f(-hx / e - fold.x, -hy / e - fold.y, 1.15));
+
+  // Colour by thickness: light gets through the thin rim, not through the middle.
+  let thick = clamp(h / 0.115, 0.0, 1.0);
+  let rim = mix(vec3f(0.74, 0.035, 0.045), vec3f(0.46, 0.055, 0.075), clot);
+  let body = mix(vec3f(0.5, 0.008, 0.028), vec3f(0.29, 0.02, 0.045), clot);
+  let abyss = mix(vec3f(0.3, 0.0, 0.02), vec3f(0.19, 0.012, 0.035), clot);
+  var col = mix(rim, body, smoothstep(0.1, 0.95, thick));
+  col = mix(col, abyss, smoothstep(0.0, -1.6, here.y));
+  let facing = dot(n, normalize(vec3f(-0.45, -0.75, 0.75)));
+  col *= 0.7 + 0.42 * clamp(facing, 0.0, 1.0);
+  // Light that came through the body and leaves on the far side.
+  col += rim * 0.28 * clamp(dot(n.xy, vec2f(0.45, 0.8)), 0.0, 1.0) * (1.0 - clot * 0.5);
+
+  // Reflections: a tall studio window up and to the left, a low strip on the right, the paper itself.
+  // The lights are close, so they slide a little across the picture.
+  let r = reflect(vec3f(0.0, 0.0, -1.0), n) + vec3f(p.x * 0.1, p.y * 0.05, 0.0);
+  let gloss = params.view.w;
+  let soft = mix(0.3, 0.05, gloss);
+  let pane = box_light(r.xy, vec2f(-0.42, -0.68), vec2f(0.2, 0.17), soft);
+  let bar = 1.0 - 0.75 * box_light(r.xy, vec2f(-0.42, -0.68), vec2f(0.014, 0.4), 0.02 + soft * 0.2);
+  let strip = box_light(r.xy, vec2f(0.72, 0.5), vec2f(0.09, 0.26), soft + 0.05) * (1.0 - 0.6 * deep);
+  let fresnel = 0.04 + 0.5 * pow(1.0 - clamp(n.z, 0.0, 1.0), 4.0);
+  // An overhead tube, which only lips and shoulders catch.
+  let tube = box_light(r.xy, vec2f(0.0, -0.9), vec2f(0.75, 0.045), 0.05 + soft * 0.5);
+  let broken = smoothstep(-0.25, 0.35, gnoise(vec2f(p.x * 2.1 + params.body.w * 0.12, p.y * 1.5 + 3.0)));
+  col += vec3f(1.0, 0.86, 0.82) * tube * broken * mix(0.16, 0.6, gloss);
+  col += vec3f(1.0, 0.965, 0.94) * pane * bar * mix(0.3, 0.88, gloss);
+  col += vec3f(1.0, 0.62, 0.56) * strip * mix(0.06, 0.24, gloss);
+  col += mix(vec3f(0.85, 0.6, 0.55), vec3f(0.6, 0.62, 0.66), clot) * fresnel * 0.42 * gloss;
+  // The broad sheen on the folds.
+  let sheen = pow(clamp(dot(n, normalize(vec3f(-0.35, -0.6, 1.0))), 0.0, 1.0), 26.0);
+  col += vec3f(0.55, 0.09, 0.1) * sheen * deep * mix(0.12, 0.42, gloss);
+
+  let cover = smoothstep(edge, -edge, d);
+  return vec4f(mix(paper, clamp(col, vec3f(0.0), vec3f(1.0)), cover) + grain(px, 0.01), 1.0);
+}
+"
