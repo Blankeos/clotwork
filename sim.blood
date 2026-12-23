@@ -1,0 +1,505 @@
+/// How the liquid moves: drips that swell, hang, snap and fall, splashes, a surface that slops when
+/// the window is shaken, and a blob to pull on. It only makes things pretty. The time comes from
+/// `Timer`, and the level follows it.
+///
+/// Lengths are in digit heights from the middle of the time, y down. Times are in seconds.
+namespace clotwork
+
+priv const DRIPS: u64 = 6
+priv const BEADS: u64 = 8
+priv const RINGS: u64 = 6
+/// Where each digit stands.
+priv const COLUMNS: [f32; 4] = [-1.2, -0.5, 0.5, 1.2]
+
+@derive(Copy, Eq, Show) pub enum Stage { Off, Hanging, Falling, Recoiling }
+
+@derive(Copy)
+priv struct Drip {
+    stage: Stage = .Off
+    /// The heavy end.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    r: f32 = 0.0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    /// What it hangs from, or the end of its tail.
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    neck: f32 = 0.0
+    age: f32 = 0.0
+    /// How long it hangs, or how far a recoiling thread has to go.
+    span: f32 = 0.0
+    /// 1 falls, -1 rises.
+    way: f32 = 1.0
+}
+
+@derive(Copy) priv struct Bead { x: f32 = 0.0, y: f32 = 0.0, vx: f32 = 0.0, vy: f32 = 0.0, r: f32 = 0.0 }
+@derive(Copy) priv struct Ring { x: f32 = 0.0, age: f32 = 0.0, height: f32 = 0.0 }
+
+/// The digits on screen, each on its way from one figure to the next.
+@derive(Copy) priv struct Figure { from: u64 = 0, to: u64 = 0, blend: f32 = 1.0 }
+
+/// The edges of the window, and the levels the pool moves between.
+@derive(Copy, Show)
+pub struct Room { unit: f32, ox: f32, oy: f32, left: f32, right: f32, top: f32, bottom: f32, low: f32, high: f32 }
+
+/// Fits the time in a window of `w` by `h` points, leaving `head` clear above the full pool and
+/// `foot` always covered by it.
+pub fn Room.fit(w: f32, h: f32, head: f32, foot: f32) -> Room {
+    let across = w * 0.8 / 3.02
+    let down = (h - foot) * 0.42
+    let unit = if across < down { across } else { down }
+    let ox = w * 0.5
+    let oy = head + (h - foot - head) * 0.47
+    Room {
+        unit, ox, oy,
+        left: -ox / unit,
+        right: (w - ox) / unit,
+        top: -oy / unit,
+        bottom: (h - oy) / unit,
+        low: (h - foot - oy) / unit,
+        high: (head - oy) / unit,
+    }
+}
+
+/// What the liquid should be doing now.
+@derive(Copy)
+pub struct Mood {
+    phase: Phase = .Focus
+    running: bool = false
+    progress: f32 = 0.0
+    seconds: u64 = 0
+    /// Reduce Motion: the level and the digits still change, nothing else moves.
+    calm: bool = false
+}
+
+/// Things that happened during a step and deserve a sound.
+@derive(Copy, Eq, Show) pub enum Noise { Drop { size: f32, x: f32 }, Beat { strength: f32 }, Snap { x: f32 }, Splash { x: f32 } }
+
+pub struct Sim {
+    room: Room
+    clock: f32 = 0.0
+    level: f32 = 0.0
+    rise: f32 = 0.0
+    tilt: f32 = 0.0
+    tilt_speed: f32 = 0.0
+    swell: f32 = 0.02
+    clot: f32 = 0.0
+    beat: f32 = 0.0
+    beat_age: f32 = 9.0
+    flood: f32 = 0.0
+    next_drip: f32 = 0.4
+    figures: [Figure; 4]
+    drips: [Drip; 6]
+    beads: [Bead; 8]
+    rings: [Ring; 6]
+    held: bool = false
+    grip: Drip = Drip {}
+    hand_x: f32 = 0.0
+    hand_y: f32 = 0.0
+    luck: u32 = 2463534242
+    noises: Vec<Noise> = []
+    /// Seconds since anything moved.
+    rest: f32 = 0.0
+}
+
+pub fn Sim.new(room: Room) -> Sim {
+    Sim { room, level: room.low, figures: [Figure {}; 4], drips: [Drip {}; 6], beads: [Bead {}; 8], rings: [Ring {}; 6] }
+}
+
+priv fn clamp01(x: f32) -> f32 { x.max(0.0).min(1.0) }
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// How far to go in `dt` when `rate` of the way is covered each second. The same at any frame rate.
+priv fn ease(rate: f32, dt: f32) -> f32 { 1.0 - (0.0 - rate * dt).exp() }
+
+/// From 0 to 1. Repeatable, so a test or a recording runs the same way twice.
+priv fn chance(mut s: Sim) -> f32 {
+    let x = s.luck
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    s.luck = x
+    (x >> 8u32).to_f32() / 16777216.0
+}
+
+priv fn ripple(x: f32, r: Ring) -> f32 {
+    if r.height == 0.0 { return 0.0 }
+    let away = (x - r.x).abs()
+    let off = away - r.age * 1.1
+    let near = (0.0 - off * off * 14.0).exp()
+    let crown = (0.0 - away * away * 40.0).exp() * (0.0 - r.age * 5.0).exp()
+    r.height * (near * (off * 16.0).cos() * (0.0 - r.age * 1.5).exp() - crown * (r.age * 13.0).cos() * 1.6)
+}
+
+/// Where the surface is at `x`. The shader draws the same curve.
+pub fn Sim.surface(s: Sim, x: f32) -> f32 {
+    let t = s.clock
+    let wave = (x * 1.7 + t * 0.8).sin() * 0.6 + (x * 3.1 - t * 1.13 + 1.3).sin() * 0.3 + (x * 5.3 + t * 1.7).sin() * 0.12
+    let y = s.level + s.tilt * x - s.swell * wave
+    for r in s.rings { y -= ripple(x, r) }
+    y
+}
+
+/// Starts a ring at `x`, in place of the oldest.
+pub fn Sim.disturb(mut s: Sim, x: f32, height: f32) {
+    let slot: u64 = 0
+    for i in 0..RINGS {
+        if s.rings[i].height == 0.0 { slot = i; break }
+        if s.rings[i].age > s.rings[slot].age { slot = i }
+    }
+    s.rings[slot] = Ring { x, height }
+    s.rest = 0.0
+}
+
+priv fn free_drip(s: Sim) -> Option<u64> {
+    for i in 0..DRIPS { if s.drips[i].stage is .Off { return .Some(i) } }
+    .None
+}
+
+priv fn throw_bead(mut s: Sim, x: f32, y: f32, vx: f32, vy: f32, r: f32) {
+    for i in 0..BEADS {
+        if s.beads[i].r == 0.0 { s.beads[i] = Bead { x, y, vx, vy, r }; return }
+    }
+}
+
+priv fn splash(mut s: Sim, x: f32, size: f32, count: u64) {
+    let y = s.surface(x)
+    for i in 0..count {
+        let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let vx = side * (0.25 + 0.75 * chance(mut s))
+        let vy = -1.3 - 1.5 * chance(mut s)
+        let r = size * (0.24 + 0.3 * chance(mut s))
+        throw_bead(mut s, x + side * size * 0.6, y - 0.03, vx, vy, r)
+    }
+}
+
+/// The lowest point of a figure, which is where it drips from.
+priv fn foot_of(figure: u64) -> f32 {
+    match figure { 1 => 0.05, 2 => -0.06, 4 => 0.1, 7 => -0.05, _ => 0.0 }
+}
+
+/// Starts a new drip: from the time while its feet are dry, from the ceiling once they are not. On a
+/// break it comes out of the pool and rises.
+priv fn start_drip(mut s: Sim, rising: bool) {
+    let .Some(slot) = free_drip(s) else { return }
+    let pick = (chance(mut s) * 3.99).to_u64()
+    let big = 0.062 + 0.03 * chance(mut s)
+    if rising {
+        let x = COLUMNS[pick] + (chance(mut s) - 0.5) * 0.5
+        s.drips[slot] = Drip { stage: .Hanging, x, from_x: x, from_y: s.surface(x) + 0.1, r: big * 0.8, span: 3.4 + 1.2 * chance(mut s), way: -1.0 }
+        return
+    }
+    let feet = 0.4
+    let x = COLUMNS[pick] + foot_of(s.figures[pick].to)
+    let y: f32 = feet
+    if s.surface(x) < feet + 0.45 {
+        // Drowned: a bead gathers on the ceiling instead, clear of the title.
+        let side: f32 = if chance(mut s) < 0.5 { -1.0 } else { 1.0 }
+        x = side * mix(0.62, 0.92, chance(mut s)) * s.room.right
+        y = s.room.top - 0.06
+        if s.surface(x) < y + 0.7 { return }
+    }
+    s.drips[slot] = Drip { stage: .Hanging, x, from_x: x, from_y: y, r: big, span: 2.3 + 1.1 * chance(mut s) }
+}
+
+priv fn hang(mut s: Sim, i: u64, dt: f32) {
+    let d = s.drips[i]
+    d.age += dt
+    let t = clamp01(d.age / d.span)
+    // It creeps while it fills, then its own weight takes over.
+    let reach = 0.1 + 0.1 * t + 0.42 * t * t * t * t * t
+    let full = d.r
+    d.y = d.from_y + d.way * reach
+    d.neck = mix(full * 0.95, 0.012, t * t)
+    if d.way < 0.0 { d.from_y = s.surface(d.from_x) + 0.06 }
+    s.drips[i] = d
+    if t >= 1.0 || (d.way > 0.0 && d.y + full > s.surface(d.x)) {
+        s.drips[i].stage = .Falling
+        s.drips[i].age = 0.0
+        s.drips[i].vy = d.way * 0.55
+        s.drips[i].span = reach * 0.55
+        s.noises.push(.Snap { x: d.x })
+        if free_drip(s) is .Some(j) {
+            s.drips[j] = Drip { stage: .Recoiling, x: d.x, y: mix(d.from_y, d.y, 0.45), r: 0.014, from_x: d.from_x, from_y: d.from_y, neck: 0.012, span: reach * 0.45, way: d.way }
+        }
+        // The thread sometimes leaves a bead of its own.
+        if chance(mut s) < 0.6 && d.way > 0.0 { throw_bead(mut s, d.x, mix(d.from_y, d.y, 0.5), 0.0, 0.1, 0.02) }
+    }
+}
+
+priv fn fall(mut s: Sim, i: u64, dt: f32) {
+    let d = s.drips[i]
+    d.age += dt
+    if d.way > 0.0 {
+        d.vy += 5.2 * dt
+    } else {
+        // Rising is slower and never hurries.
+        d.vy += ((-0.42) - d.vy) * ease(1.2, dt)
+        d.x += (d.age * 1.4 + d.from_y).sin() * 0.05 * dt
+    }
+    d.y += d.vy * dt
+    d.x += d.vx * dt
+    let tail = d.span * (0.0 - d.age * 7.0).exp() + d.vy.abs() * 0.028
+    d.from_x = d.x - d.vx * 0.03
+    d.from_y = d.y - d.way * (d.r * 0.7 + tail)
+    d.neck = d.r * 0.5
+    s.drips[i] = d
+    if d.way > 0.0 {
+        let top = s.surface(d.x)
+        if d.y + d.r * 0.2 > top {
+            s.drips[i].stage = .Off
+            let force = (d.vy / 3.0).min(1.4)
+            s.disturb(d.x, d.r * (0.5 + 0.55 * force))
+            splash(mut s, d.x, d.r, if force > 0.75 { 4 } else { 2 })
+            s.noises.push(.Drop { size: d.r, x: d.x })
+        }
+    } else {
+        // Home: a figure takes it back, or it leaves through the ceiling.
+        for c in COLUMNS { if (d.x - c).abs() < 0.3 && d.y < 0.42 && d.y > 0.1 { s.drips[i].stage = .Off } }
+        if d.y < s.room.top - 0.3 { s.drips[i].stage = .Off }
+    }
+}
+
+priv fn recoil(mut s: Sim, i: u64, dt: f32) {
+    let d = s.drips[i]
+    d.age += dt
+    let left = d.span * (0.0 - d.age * 11.0).exp()
+    d.y = d.from_y + d.way * left
+    d.r = 0.02 + left * 0.08
+    if left < 0.06 { d.stage = .Off }
+    s.drips[i] = d
+}
+
+/// The pointer took hold at (`x`, `y`). Wet or dry, there is always something to pull.
+pub fn Sim.grab(mut s: Sim, x: f32, y: f32) {
+    s.held = true
+    s.hand_x = x
+    s.hand_y = y
+    let top = s.surface(x)
+    let from_y = if y > top - 0.25 { top + 0.12 } else { y }
+    s.grip = Drip { stage: .Hanging, x, y, r: 0.1, neck: 0.09, from_x: x, from_y }
+    if y > top - 0.1 { s.disturb(x, 0.05) }
+    s.rest = 0.0
+}
+
+pub fn Sim.drag(mut s: Sim, x: f32, y: f32) {
+    let was = s.hand_y
+    let dx = (x - s.hand_x).abs()
+    s.hand_x = x
+    s.hand_y = y
+    s.rest = 0.0
+    if s.held { return }
+    // Stirring the surface with the bare pointer.
+    let top = s.surface(x)
+    let crossed = (was < top) != (y < top)
+    if crossed || ((y - top).abs() < 0.12 && dx > 0.05) { s.disturb(x, (0.02 + dx * 0.25).min(0.06)) }
+}
+
+pub fn Sim.release(mut s: Sim) {
+    if !s.held { return }
+    s.held = false
+    let g = s.grip
+    s.grip = Drip {}
+    if g.y > s.surface(g.x) - 0.05 { return }
+    if free_drip(s) is .Some(i) {
+        s.drips[i] = Drip { stage: .Falling, age: 0.0, span: 0.18, way: 1.0, vx: g.vx.max(-2.0).min(2.0) * 0.6, vy: g.vy.max(-2.5).min(2.0) * 0.6, ..g }
+        s.noises.push(.Snap { x: g.x })
+    }
+}
+
+priv fn pull(mut s: Sim, dt: f32) {
+    if !s.held { return }
+    let g = s.grip
+    // Thick: it follows the hand, late.
+    let x = mix(g.x, s.hand_x, ease(11.0, dt))
+    let y = mix(g.y, s.hand_y, ease(11.0, dt))
+    if dt > 0.0 {
+        g.vx = (x - g.x) / dt
+        g.vy = (y - g.y) / dt
+    }
+    g.x = x
+    g.y = y
+    g.from_x = mix(g.from_x, x, ease(1.5, dt))
+    let dx = g.x - g.from_x
+    let dy = g.y - g.from_y
+    let stretch = std.f32.sqrt(dx * dx + dy * dy)
+    g.neck = (0.095 - stretch * 0.07).max(0.01)
+    s.grip = g
+    if stretch > 1.25 { s.release() }
+}
+
+/// The window moved by (`dx`, `dy`) digit heights. The liquid stays behind for a moment.
+pub fn Sim.shake(mut s: Sim, dx: f32, dy: f32) {
+    s.tilt_speed = (s.tilt_speed + dx * 1.5).max(-2.2).min(2.2)
+    if dy.abs() > 0.1 { s.disturb((chance(mut s) - 0.5) * 2.0, (dy.abs() * 0.12).min(0.09)) }
+    s.rest = 0.0
+}
+
+/// A focus session ended: the pool leaps and covers everything.
+pub fn Sim.burst(mut s: Sim) {
+    s.flood = 4.2
+    s.rise = -2.5
+    for x in [-1.3f32, -0.4, 0.5, 1.4] { s.disturb(x, 0.13) }
+    for x in [-1.0f32, 0.1, 1.1] {
+        let at: f32 = x
+        splash(mut s, at, 0.12, 3)
+        s.noises.push(.Splash { x: at })
+    }
+}
+
+/// Started or stopped: a thump through the whole body.
+pub fn Sim.thump(mut s: Sim) {
+    s.beat_age = 0.0
+    s.disturb(0.0, 0.05)
+    s.next_drip = 0.15
+}
+
+/// Two bumps, the second one softer.
+priv fn pulse(age: f32) -> f32 {
+    let a = age / 0.09
+    let b = (age - 0.24) / 0.1
+    (0.0 - (a - 1.0) * (a - 1.0)).exp() * clamp01(a * 2.0) + 0.55 * (0.0 - (b - 1.0) * (b - 1.0)).exp()
+}
+
+/// Seconds between heartbeats with `left` seconds to go. Never faster than 2.2 a second.
+pub fn beat_gap(left: u64) -> f32 { 0.45 + 0.055 * std.num.min<u64>(left, 10).to_f32() }
+
+priv fn set_figures(mut s: Sim, seconds: u64, dt: f32, calm: bool) {
+    let minutes = seconds / 60
+    let rest = seconds % 60
+    let want: [u64; 4] = [minutes / 10 % 10, minutes % 10, rest / 10, rest % 10]
+    for i in 0..4u64 {
+        if s.figures[i].to != want[i] { s.figures[i] = Figure { from: s.figures[i].to, to: want[i], blend: 0.0 } }
+        s.figures[i].blend = if calm { 1.0 } else { (s.figures[i].blend + dt / 0.38).min(1.0) }
+    }
+}
+
+pub fn Sim.step(mut s: Sim, mood: Mood, dt: f32) {
+    s.noises.clear()
+    s.clock += dt
+    s.rest += dt
+    set_figures(mut s, mood.seconds, dt, mood.calm)
+    let on_break = !(mood.phase is .Focus)
+    s.clot = mix(s.clot, if on_break { 1.0 } else { 0.0 }, if mood.calm { 1.0 } else { ease(if s.flood > 0.0 { 0.5 } else { 1.4 }, dt) })
+
+    let full = clamp01(mood.progress)
+    let target = mix(s.room.low, s.room.high, if on_break { 1.0 - full } else { full })
+    if mood.calm {
+        s.level = target
+        s.swell = 0.012
+        s.tilt = 0.0
+        s.beat = 0.0
+        s.flood = 0.0
+        s.held = false
+        for i in 0..DRIPS { s.drips[i] = Drip {} }
+        for i in 0..BEADS { s.beads[i] = Bead {} }
+        for i in 0..RINGS { s.rings[i] = Ring {} }
+        return
+    }
+
+    s.flood = (s.flood - dt).max(0.0)
+    if s.flood > 0.9 { target = s.room.top - 0.7 }
+    // A soft spring: it overshoots a little when it has far to go.
+    s.rise += ((target - s.level) * 9.0 - s.rise * 4.6) * dt
+    s.level += s.rise * dt
+    if (target - s.level).abs() > 0.02 { s.rest = 0.0 }
+
+    s.tilt_speed += (0.0 - s.tilt * 34.0 - s.tilt_speed * 2.4) * dt
+    s.tilt += s.tilt_speed * dt
+    if s.tilt.abs() > 0.004 { s.rest = 0.0 }
+    let lively: f32 = if s.flood > 0.0 { 0.09 } else if mood.running { 0.02 } else { 0.012 }
+    s.swell = mix(s.swell, lively, ease(1.8, dt))
+
+    for i in 0..RINGS {
+        if s.rings[i].height != 0.0 {
+            s.rings[i].age += dt
+            s.rest = 0.0
+            if s.rings[i].age > 3.2 { s.rings[i] = Ring {} }
+        }
+    }
+
+    // The last ten seconds.
+    s.beat_age += dt
+    if mood.running && !on_break && mood.seconds <= 10 && mood.seconds > 0 && s.beat_age >= beat_gap(mood.seconds) {
+        s.beat_age = 0.0
+        let strength = 1.0 - mood.seconds.to_f32() * 0.05
+        s.noises.push(.Beat { strength })
+        s.disturb((chance(mut s) - 0.5) * 2.4, 0.025 + 0.03 * strength)
+    }
+    s.beat = pulse(s.beat_age)
+
+    if mood.running && s.flood == 0.0 {
+        s.next_drip -= dt
+        if s.next_drip <= 0.0 {
+            start_drip(mut s, on_break)
+            s.next_drip = if on_break { 2.6 + 2.4 * chance(mut s) } else { 1.1 + 1.9 * chance(mut s) }
+        }
+    }
+    for i in 0..DRIPS {
+        match s.drips[i].stage {
+            .Off => ()
+            .Hanging => { s.rest = 0.0; hang(mut s, i, dt) }
+            .Falling => { s.rest = 0.0; fall(mut s, i, dt) }
+            .Recoiling => { s.rest = 0.0; recoil(mut s, i, dt) }
+        }
+    }
+    for i in 0..BEADS {
+        let b = s.beads[i]
+        if b.r == 0.0 { continue }
+        s.rest = 0.0
+        b.vy += 5.2 * dt
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        if b.vy > 0.0 && b.y > s.surface(b.x) + b.r * 0.3 {
+            s.disturb(b.x, b.r * 0.45)
+            b.r = 0.0
+        }
+        s.beads[i] = b
+    }
+    pull(mut s, dt)
+}
+
+/// Whether anything is quick enough to be worth sixty frames a second. Seeping is not.
+pub fn Sim.is_quick(s: Sim) -> bool {
+    if s.held || s.flood > 0.0 || s.beat_age < 0.6 || s.rise.abs() > 0.15 || s.tilt.abs() > 0.01 { return true }
+    for d in s.drips { if d.stage is .Falling | .Recoiling { return true } }
+    for b in s.beads { if b.r > 0.0 { return true } }
+    for r in s.rings { if r.height != 0.0 && r.age < 1.2 { return true } }
+    for f in s.figures { if f.blend < 1.0 { return true } }
+    false
+}
+
+/// Whether the picture has stopped changing, once paused.
+pub fn Sim.is_settled(s: Sim) -> bool { s.rest > 1.5 }
+
+pub fn Sim.look(s: Sim) -> Look {
+    let l = Look.still()
+    let gloss = 1.0 - 0.72 * s.clot
+    l.view = four(s.room.unit, s.room.ox, s.room.oy, gloss)
+    for i in 0..4u64 {
+        let f = s.figures[i]
+        l.digits[i] = four(f.from.to_f32(), f.to.to_f32(), f.blend, 0.0)
+    }
+    l.pool = four(s.level - s.beat * 0.055, s.tilt, s.swell, 0.0)
+    l.body = four(s.beat * 0.036, 0.0, s.clot, s.clock)
+    for i in 0..DRIPS { set_drip(mut l, i, s.drips[i]) }
+    if s.held { set_drip(mut l, DRIPS, s.grip) }
+    for i in 0..4u64 {
+        let a = s.beads[i * 2]
+        let b = s.beads[i * 2 + 1]
+        l.beads[i] = four(a.x, a.y, b.x, b.y)
+    }
+    l.sizes[0] = four(s.beads[0].r, s.beads[1].r, s.beads[2].r, s.beads[3].r)
+    l.sizes[1] = four(s.beads[4].r, s.beads[5].r, s.beads[6].r, s.beads[7].r)
+    for i in 0..RINGS { l.rings[i] = four(s.rings[i].x, s.rings[i].age, s.rings[i].height, 0.0) }
+    l
+}
+
+priv fn set_drip(mut l: Look, i: u64, d: Drip) {
+    if d.stage is .Off { return }
+    let grown = if d.stage is .Hanging && d.span > 0.0 { d.r * (0.55 + 0.45 * clamp01(d.age / d.span * 1.4)) } else { d.r }
+    let far = if d.stage is .Falling { d.r * 0.22 } else if d.span == 0.0 { 0.17 } else { 0.075 }
+    l.drips[i * 2] = four(d.x, d.y, grown, d.neck)
+    l.drips[i * 2 + 1] = four(d.from_x, d.from_y, far, 1.0)
+}
