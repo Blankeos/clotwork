@@ -1,0 +1,115 @@
+namespace clotwork
+
+priv const T0: u64 = 7000000000
+
+priv fn started() -> Timer {
+    let t = Timer.new(Plan {})
+    t.toggle(T0)
+    t
+}
+
+test "a new timer waits at 25 minutes" {
+    let t = Timer.new(Plan {})
+    assert t.is_fresh()
+    assert t.seconds(T0) == 1500
+    assert t.poll(T0 + 90 * MINUTE) is .None
+}
+
+test "each second is on screen for a whole second, and zero is the end" {
+    let t = started()
+    assert t.seconds(T0) == 1500
+    assert t.seconds(T0 + SECOND - 1) == 1500
+    assert t.seconds(T0 + SECOND) == 1499
+    assert t.seconds(T0 + 25 * MINUTE - 1) == 1
+    assert t.seconds(T0 + 25 * MINUTE) == 0
+}
+
+test "a pause keeps the time however long it lasts" {
+    let t = started()
+    t.toggle(T0 + 10 * MINUTE)
+    assert !t.running
+    assert t.left(T0 + 300 * MINUTE) == 15 * MINUTE
+    t.toggle(T0 + 300 * MINUTE)
+    assert t.left(T0 + 301 * MINUTE) == 14 * MINUTE
+}
+
+test "a break starts by itself and focus waits" {
+    let t = started()
+    let end = T0 + 25 * MINUTE
+    assert t.poll(end - 1) is .None
+    assert t.poll(end) == .Some(.Focus)
+    assert t.phase is .Short
+    assert t.running
+    assert t.poll(end + 5 * MINUTE) == .Some(.Short)
+    assert t.phase is .Focus
+    assert t.is_fresh()
+}
+
+test "the fourth focus session earns the long break" {
+    let t = Timer.new(Plan {})
+    let now = T0
+    let breaks: Vec<Phase> = []
+    for _ in 0..8 {
+        t.toggle(now)
+        now += t.length()
+        let _ = t.poll(now)
+        breaks.push(t.phase)
+        now += t.length()
+        let _ = t.poll(now)
+    }
+    let want: Vec<Phase> = [.Short, .Short, .Short, .Long, .Short, .Short, .Short, .Long]
+    assert breaks == want
+}
+
+test "waking from sleep mid-session shows the true time" {
+    let t = started()
+    assert t.poll(T0 + 20 * MINUTE) is .None
+    assert t.seconds(T0 + 20 * MINUTE) == 300
+}
+
+test "sleeping past the end lands in what is left of the break" {
+    let t = started()
+    assert t.poll(T0 + 27 * MINUTE) == .Some(.Focus)
+    assert t.phase is .Short
+    assert t.left(T0 + 27 * MINUTE) == 3 * MINUTE
+}
+
+test "sleeping through the break too leaves focus ready, not a backlog" {
+    let t = started()
+    assert t.poll(T0 + 600 * MINUTE) == .Some(.Short)
+    assert t.phase is .Focus
+    assert t.is_fresh()
+    assert t.done == 1
+}
+
+test "skip moves on and counts the round" {
+    let t = Timer.new(Plan { rounds: 2 })
+    t.skip(T0)
+    assert t.phase is .Short
+    assert t.running
+    t.skip(T0)
+    t.skip(T0)
+    assert t.phase is .Long
+    t.skip(T0)
+    assert t.phase is .Focus
+    assert t.done == 0
+}
+
+test "new lengths keep the time already spent" {
+    let t = started()
+    let now = T0 + 10 * MINUTE
+    t.set_plan(Plan { focus: 50 }, now)
+    assert t.left(now) == 40 * MINUTE
+    t.set_plan(Plan { focus: 5 }, now)
+    assert t.left(now) == SECOND
+    let fresh = Timer.new(Plan {})
+    fresh.set_plan(Plan { focus: 40 }, now)
+    assert fresh.is_fresh()
+    assert fresh.left(now) == 40 * MINUTE
+}
+
+test "progress runs from 0 to 1" {
+    let t = started()
+    assert t.progress(T0) == 0.0
+    assert t.progress(T0 + 25 * MINUTE) == 1.0
+}
