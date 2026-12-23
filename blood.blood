@@ -13,7 +13,7 @@ struct Params {
   digit2: vec4f,
   digit3: vec4f,
   pool: vec4f,     // level, tilt, swell, wave height
-  body: vec4f,     // pulse, colon, clot, wave clock
+  body: vec4f,     // pulse, unused, clot, wave clock
   drip0a: vec4f, drip0b: vec4f,   // a: x, y, radius, neck. b: x, y, radius of the other end, on
   drip1a: vec4f, drip1b: vec4f,
   drip2a: vec4f, drip2b: vec4f,
@@ -98,7 +98,7 @@ fn digit(p: vec2f, n: i32) -> f32 {
     return min(min(seg(p, vec2f(0.03, -0.385), vec2f(-0.2, 0.17)), bar), seg(p, vec2f(0.1, -0.02), vec2f(0.1, 0.39)));
   }
   if (n == 5) {
-    let bowl = arc(low, vec2f(0.5, 0.0), vec2f(-0.766, 0.643) * 1.0);
+    let bowl = arc(low, vec2f(1.0, 0.0), vec2f(-0.766, 0.643));
     let top = seg(p, vec2f(-0.15, -0.385), vec2f(0.17, -0.385));
     return min(min(bowl, top), seg(p, vec2f(-0.15, -0.385), vec2f(-0.15, 0.07)));
   }
@@ -125,35 +125,26 @@ fn glyph(p: vec2f, g: vec4f) -> f32 {
   return mix(from, to, blend) - TUBE - 0.02 * sin(blend * PI);
 }
 
-// The outline a digit fits in. Near enough for the shadow a neighbour throws, and both sides of the
-// seam between two digits agree on it.
+// The outline a digit fits in.
 fn plate(p: vec2f) -> f32 {
   return stem(p, BOWL + TUBE, BOWL);
 }
 
-fn cell(p: vec2f, g: vec4f, seam: f32) -> f32 {
-  let d = glyph(p, g);
-  return mix(min(d, max(plate(p), 0.0)), d, smoothstep(0.0, 0.04, seam));
+// A digit, or only its outline when it is too far away to matter.
+fn cell(p: vec2f, g: vec4f) -> f32 {
+  let out = plate(p);
+  if (out > 0.3) {
+    return out;
+  }
+  return mix(glyph(p, g), max(out, 0.0), smoothstep(0.12, 0.3, out));
 }
 
 fn time_field(p: vec2f) -> f32 {
-  let left = min(plate(p + vec2f(1.2, 0.0)), plate(p + vec2f(0.5, 0.0)));
-  let right = min(plate(p - vec2f(1.2, 0.0)), plate(p - vec2f(0.5, 0.0)));
-  let near = min(left, right);
-  if (near > 0.3) {
-    return near;
-  }
-  let colon = min(length(p - vec2f(0.0, -0.16)), length(p - vec2f(0.0, 0.2))) - 0.088 - params.body.y;
-  if (p.x < -0.85) {
-    return min(cell(p + vec2f(1.2, 0.0), params.digit0, -0.85 - p.x), plate(p + vec2f(0.5, 0.0)));
-  }
+  let colon = min(length(p - vec2f(0.0, -0.16)), length(p - vec2f(0.0, 0.2))) - 0.088;
   if (p.x < 0.0) {
-    return min(min(cell(p + vec2f(0.5, 0.0), params.digit1, p.x + 0.85), colon), plate(p + vec2f(1.2, 0.0)));
+    return min(min(cell(p + vec2f(1.2, 0.0), params.digit0), cell(p + vec2f(0.5, 0.0), params.digit1)), colon);
   }
-  if (p.x < 0.85) {
-    return min(min(cell(p - vec2f(0.5, 0.0), params.digit2, 0.85 - p.x), colon), plate(p - vec2f(1.2, 0.0)));
-  }
-  return min(cell(p - vec2f(1.2, 0.0), params.digit3, p.x - 0.85), plate(p - vec2f(0.5, 0.0)));
+  return min(min(cell(p - vec2f(0.5, 0.0), params.digit2), cell(p - vec2f(1.2, 0.0), params.digit3)), colon);
 }
 
 // Two blobs and the liquid stretched between them: a hanging drip, a tear in the air, or a pull.
@@ -273,14 +264,14 @@ fn shade(uv: vec2f, px: vec2f) -> vec4f {
   let f0 = gnoise(q + gnoise(q * 1.3 - flow) * 0.9);
   let fx = gnoise(q + vec2f(0.04, 0.0) + gnoise(q * 1.3 + vec2f(0.052, 0.0) - flow) * 0.9) - f0;
   let fy = gnoise(q + vec2f(0.0, 0.04) + gnoise(q * 1.3 + vec2f(0.0, 0.052) - flow) * 0.9) - f0;
-  let fold = vec2f(fx, fy) * 4.6 * deep * (1.0 - 0.45 * clot);
+  let fold = vec2f(fx, fy) * 4.6 * deep * (1.0 - 0.45 * clot) * smoothstep(1.0, 0.72, uv.y);
   let n = normalize(vec3f(-hx / e - fold.x, -hy / e - fold.y, 1.15));
 
   // Colour by thickness: light gets through the thin rim, not through the middle.
   let thick = clamp(h / 0.115, 0.0, 1.0);
-  let rim = mix(vec3f(0.74, 0.035, 0.045), vec3f(0.46, 0.055, 0.075), clot);
-  let body = mix(vec3f(0.5, 0.008, 0.028), vec3f(0.29, 0.02, 0.045), clot);
-  let abyss = mix(vec3f(0.3, 0.0, 0.02), vec3f(0.19, 0.012, 0.035), clot);
+  let rim = mix(vec3f(0.74, 0.035, 0.045), vec3f(0.52, 0.075, 0.1), clot);
+  let body = mix(vec3f(0.5, 0.008, 0.028), vec3f(0.36, 0.035, 0.068), clot);
+  let abyss = mix(vec3f(0.3, 0.0, 0.02), vec3f(0.25, 0.022, 0.052), clot);
   var col = mix(rim, body, smoothstep(0.1, 0.95, thick));
   col = mix(col, abyss, smoothstep(0.0, -1.6, here.y));
   let facing = dot(n, normalize(vec3f(-0.45, -0.75, 0.75)));
