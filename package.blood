@@ -7,13 +7,14 @@ Package {
     ffi: Ffi {
         symbols: ["clot_*"]
         macos: Link {
-            c_sources: ["mac/liquid.m"]
+            c_sources: ["mac/liquid.m", "mac/desk.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["Foundation", "Metal"]
+            frameworks: ["AppKit", "AVFAudio", "Metal", "UserNotifications"]
         }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "shader", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
     ]
 }
