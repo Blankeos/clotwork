@@ -1,0 +1,7 @@
+/// Clotwork: a pomodoro timer that bleeds.
+Package {
+    name: "clotwork"
+    version: "0.1.0"
+    toolchain: "0.0.20"
+    entry: "clotwork.main"
+}

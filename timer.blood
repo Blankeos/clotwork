@@ -1,0 +1,109 @@
+/// The clock behind the blood: which session is on, how long is left and what comes next.
+///
+/// Time comes in as nanoseconds from a clock that never jumps and keeps counting while the Mac
+/// sleeps. A running session is only a deadline, so nothing drifts, however few frames are drawn.
+namespace clotwork
+
+pub const SECOND: u64 = 1000000000
+pub const MINUTE: u64 = 60000000000
+
+@derive(Copy, Eq, Show) pub enum Phase { Focus, Short, Long }
+
+/// Session lengths in minutes. Every `rounds`th focus session is followed by the long break.
+@derive(Copy, Eq, Show)
+pub struct Plan { focus: u64 = 25, short: u64 = 5, long: u64 = 15, rounds: u64 = 4 }
+
+pub fn Plan.length(p: Plan, phase: Phase) -> u64 {
+    match phase {
+        .Focus => p.focus * MINUTE
+        .Short => p.short * MINUTE
+        .Long => p.long * MINUTE
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Timer {
+    plan: Plan = Plan {}
+    phase: Phase = .Focus
+    /// Focus sessions finished since the last long break.
+    done: u64 = 0
+    running: bool = false
+    /// When the running session ends. Means nothing while paused.
+    deadline: u64 = 0
+    /// What is left. Means nothing while running.
+    rest: u64 = 1500000000000
+}
+
+pub fn Timer.new(plan: Plan) -> Timer { Timer { plan, rest: plan.length(.Focus) } }
+
+pub fn Timer.length(t: Timer) -> u64 { t.plan.length(t.phase) }
+
+pub fn Timer.left(t: Timer, now: u64) -> u64 {
+    if !t.running { return t.rest }
+    if now >= t.deadline { 0 } else { t.deadline - now }
+}
+
+/// Whole seconds to show. Rounded up, so 25:00 is on screen for its full second and 00:00 is the end.
+pub fn Timer.seconds(t: Timer, now: u64) -> u64 { (t.left(now) + SECOND - 1) / SECOND }
+
+/// How much of the session is over, from 0 to 1.
+pub fn Timer.progress(t: Timer, now: u64) -> f32 {
+    let whole = t.length().to_f64()
+    (1.0 - t.left(now).to_f64() / whole).to_f32()
+}
+
+pub fn Timer.is_fresh(t: Timer) -> bool { !t.running && t.rest == t.length() }
+
+pub fn Timer.toggle(mut t: Timer, now: u64) {
+    if t.running {
+        t.rest = t.left(now)
+        t.running = false
+    } else {
+        t.deadline = now + t.rest
+        t.running = true
+    }
+}
+
+/// Back to the start of the current session, paused.
+pub fn Timer.reset(mut t: Timer) {
+    t.running = false
+    t.rest = t.length()
+}
+
+/// Ends the current session at `at` and sets up the next. Breaks start by themselves; focus waits
+/// for you.
+priv fn advance(mut t: Timer, at: u64) {
+    if t.phase is .Focus {
+        t.done += 1
+        t.phase = if t.done >= t.plan.rounds { .Long } else { .Short }
+        t.deadline = at + t.length()
+        t.running = true
+    } else {
+        if t.phase is .Long { t.done = 0 }
+        t.phase = .Focus
+        t.reset()
+    }
+}
+
+pub fn Timer.skip(mut t: Timer, now: u64) { advance(mut t, now) }
+
+/// Moves on if the deadline has passed, and says which session ended. After a long sleep several can
+/// be over: each is dated from the deadline before it, and the last one to end is returned.
+pub fn Timer.poll(mut t: Timer, now: u64) -> Option<Phase> {
+    let ended: Option<Phase> = .None
+    while t.running && now >= t.deadline {
+        ended = .Some(t.phase)
+        advance(mut t, t.deadline)
+    }
+    ended
+}
+
+/// Changes the lengths. A session that has not started takes its new length; one under way keeps the
+/// time already spent, and never drops below one second.
+pub fn Timer.set_plan(mut t: Timer, plan: Plan, now: u64) {
+    let spent = t.length() - t.left(now)
+    t.plan = plan
+    let whole = t.length()
+    let left = if whole > spent + SECOND { whole - spent } else { SECOND }
+    if t.running { t.deadline = now + left } else { t.rest = left }
+}
