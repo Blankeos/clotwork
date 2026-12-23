@@ -1,0 +1,151 @@
+/// What `ui` draws over the liquid: a title, three buttons and a small settings card.
+namespace clotwork
+
+pub const BONE: (u8, u8, u8) = (247, 239, 226)
+pub const CREAM: (u8, u8, u8) = (226, 211, 190)
+pub const OXBLOOD: (u8, u8, u8) = (74, 8, 18)
+pub const CLOT: (u8, u8, u8) = (52, 4, 13)
+
+pub fn ink(c: (u8, u8, u8)) -> ui.Color { ui.Color.srgb(c.0, c.1, c.2, 1.0) }
+
+priv fn font(size: f32, face: u8) -> ui.Font { ui.Font.aligned(size, face, .Center) }
+
+/// A round button: a click target that carries the name, and a symbol on top of it.
+priv fn round(mut v: ui.View<Msg>, key: str, name: str, symbol: str, side: f32, style: ui.Style, color: ui.Color, msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let id = v.scope_id().child("press")
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0), radius: side * 0.5, pad: ui.Insets.zero(), focus_for: id, ..style })
+        v.button_box("press", name, .Fill, .Fill, st, msg)
+        let inset = side * 0.25
+        v.col("over", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(inset) }), h: .Fill }) { mut v =>
+            v.decorative()
+            v.system_symbol("symbol", symbol, side * 0.5, side * 0.38, ui.FACE_SEMIBOLD, ui.IconTint.Color { color })
+        }
+    }
+}
+
+/// A dark, wet pebble.
+priv fn pebble() -> ui.Style {
+    ui.Style {
+        bg: .Some(ink(CLOT)),
+        hover_bg: .Some(ink((84, 9, 22))),
+        pressed_bg: .Some(ink((30, 2, 8))),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 150, 140, 0.28)),
+        shadow_blur: 14.0,
+        shadow_dy: 5.0,
+        shadow_alpha: 0.4,
+    }
+}
+
+/// Polished bone.
+priv fn bone() -> ui.Style {
+    ui.Style {
+        bg: .Some(ink(BONE)),
+        hover_bg: .Some(ink((255, 251, 244))),
+        pressed_bg: .Some(ink(CREAM)),
+        gradient: .Some(ui.Gradient { from: ink((255, 252, 246)), to: ink(CREAM), vertical: true }),
+        color: .Some(ink(OXBLOOD)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.75)),
+        shadow_blur: 18.0,
+        shadow_dy: 7.0,
+        shadow_alpha: 0.45,
+    }
+}
+
+priv fn clear() -> ui.Style { ui.Style { bg: .Some(ui.Color.srgb(120, 20, 30, 0.0)), hover_bg: .Some(ui.Color.srgb(120, 20, 30, 0.14)), pressed_bg: .Some(ui.Color.srgb(120, 20, 30, 0.26)) } }
+
+priv fn length_row(mut v: ui.View<Msg>, key: str, name: str, minutes: u64, which: Length) {
+    let dark = ink(OXBLOOD)
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(dark) }))
+        let key_style = ui.Style { bg: .Some(ink((236, 223, 204))), hover_bg: .Some(ink((228, 211, 188))), pressed_bg: .Some(ink((214, 193, 166))) }
+        round(mut v, "less", "${name}: shorter", "minus", 28.0, key_style, dark, .Shorter(which))
+        v.text_box("value", "${minutes} min", .Fixed { pt: 58.0 }, .Hug, v.style(ui.Style { font: font(14.0, ui.FACE_SEMIBOLD), color: .Some(dark) }))
+        round(mut v, "more", "${name}: longer", "plus", 28.0, key_style, dark, .Longer(which))
+    }
+}
+
+priv fn switch_row(mut v: ui.View<Msg>, key: str, name: str, on: bool, msg: Msg) {
+    let dark = ink(OXBLOOD)
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(dark) }))
+        let track = if on { ink((150, 12, 30)) } else { ink((206, 188, 164)) }
+        let id = v.scope_id().child("track").child("press")
+        v.stack("track", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
+            let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0), radius: 13.0, bg: .Some(track), pad: ui.Insets.zero(), animate: true, focus_for: id })
+            v.button_box("press", name, .Fill, .Fill, st, msg)
+            v.describe_switch(on)
+            let left: f32 = if on { 21.0 } else { 3.0 }
+            v.row("over", ui.Box { h: .Fill, pad: ui.Insets { left, top: 3.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { animate: true }) }) { mut v =>
+                v.decorative()
+                v.rect("thumb", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { bg: .Some(ink((255, 252, 246))), radius: 10.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.3 }) })
+            }
+        }
+    }
+}
+
+priv fn card(mut v: ui.View<Msg>, c: Clot) {
+    v.col("veil", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(40, 2, 10, 0.35)), fade_enter: true }) }) { mut v =>
+        let paper = ui.Style {
+            bg: .Some(ink(BONE)), radius: 20.0, squircle: true, pad: ui.Insets.all(20.0),
+            shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.5,
+        }
+        v.col("card", ui.Box { w: .Fixed { pt: 296.0 }, gap: 4.0, style: v.style(paper) }) { mut v =>
+            length_row(mut v, "focus", "Focus", c.prefs.plan.focus, .Focus)
+            length_row(mut v, "short", "Short break", c.prefs.plan.short, .Short)
+            length_row(mut v, "long", "Long break", c.prefs.plan.long, .Long)
+            v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink((224, 208, 186))) }) })
+            v.spacer("gap2", .Fill, .Fixed { pt: 4.0 })
+            switch_row(mut v, "sound", "Sound", c.prefs.sound, .Mute)
+            switch_row(mut v, "top", "Keep on top", c.prefs.on_top, .OnTop)
+            v.spacer("gap3", .Fill, .Fixed { pt: 8.0 })
+            let done = ui.Style { font: font(14.0, ui.FACE_SEMIBOLD), radius: 20.0, bg: .Some(ink((126, 8, 24))), hover_bg: .Some(ink((146, 12, 30))), pressed_bg: .Some(ink((98, 5, 18))), color: .Some(ink(BONE)), pad: ui.Insets.xy(12.0, 11.0) }
+            v.button_box("done", "Done", .Fill, .Fixed { pt: 40.0 }, v.style(done), .Close)
+        }
+    }
+}
+
+impl ui.App<Msg> for Clot {
+    fn draw(c: Clot, mut v: ui.View<Msg>) {
+        v.key(.Space, ui.Mods {}, .Toggle)
+        v.key(.Char { ch: 114 }, ui.Mods {}, .Reset)
+        v.key(.Char { ch: 115 }, ui.Mods {}, .Skip)
+        v.key(.Char { ch: 109 }, ui.Mods {}, .Mute)
+        v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, .Settings)
+        if c.settings { v.key(.Escape, ui.Mods {}, .Close) }
+        v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BONE)), clip_children: true }) }) { mut v =>
+            v.image("liquid", ui.Size { w: c.w, h: c.h }, c.image)
+            v.decorative()
+            v.col("face", ui.Box { h: .Fill }) { mut v =>
+                let color = if c.covered { ink(BONE) } else { ink(OXBLOOD) }
+                v.stack("head", ui.Box { h: .Fixed { pt: 52.0 } }) { mut v =>
+                    v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text_box("title", c.title(), .Hug, .Hug, v.style(ui.Style { font: font(15.0, ui.FACE_SEMIBOLD), color: .Some(color) }))
+                        v.text_box("time", c.spoken(), .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 }, v.style(ui.Style { font: ui.Font.sized(0.0, 0) }))
+                    }
+                    v.row("tools", ui.Box { h: .Fill, align: .Center, justify: .End, gap: 2.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        round(mut v, "mute", if c.prefs.sound { "Mute" } else { "Unmute" }, if c.prefs.sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" }, 32.0, clear(), color, .Mute)
+                        round(mut v, "settings", "Settings", "slider.horizontal.3", 32.0, clear(), color, .Settings)
+                    }
+                }
+                v.space()
+                v.row("buttons", ui.Box { h: .Fixed { pt: 96.0 }, align: .Center, justify: .Center, gap: 18.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+                    let pale = ink(BONE)
+                    round(mut v, "reset", "Reset", "arrow.counterclockwise", 46.0, pebble(), pale, .Reset)
+                    let id = v.scope_id().child("main")
+                    v.button_box("main", c.verb(), .Fixed { pt: 136.0 }, .Fixed { pt: 56.0 }, v.style(ui.Style { font: font(17.0, ui.FACE_SEMIBOLD), radius: 28.0, focus_for: id, pad: ui.Insets.xy(12.0, 17.0), ..bone() }), .Toggle)
+                    round(mut v, "skip", if c.timer.phase is .Focus { "Skip to the break" } else { "Skip the break" }, "forward.end.fill", 46.0, pebble(), pale, .Skip)
+                }
+            }
+            if c.settings { card(mut v, c) }
+        }
+    }
+
+    fn on(mut c: Clot, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        c.press(msg)
+        if msg is .Quit { cmds.quit() }
+    }
+}
