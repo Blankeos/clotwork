@@ -11,6 +11,8 @@ app=build/Clotwork.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
+# A fresh clone has none of the packages in package.lock yet.
+blood pkg fetch
 blood build --release -o "$app/Contents/MacOS/clotwork"
 cp assets/Clotwork.icns "$app/Contents/Resources/"
 cp assets/Info.plist "$app/Contents/"
