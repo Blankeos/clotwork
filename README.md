@@ -17,7 +17,7 @@ The time is written in blood. While you focus it drips, and the pool rises until
 
 ## Run it
 
-You need an Apple silicon Mac with macOS 15 or later, the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.25. Then:
+You need an Apple silicon Mac with macOS 15 or later, the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.26. Then:
 
 ```sh
 git clone https://github.com/Blankeos/clotwork && cd clotwork
